@@ -895,6 +895,9 @@ wss.on('connection', (ws) => {
         if (currentTime <= 0) return sendTo(ws, { type: 'error', message: 'You have no time left to use a powerup.' });
         const usage = room.powerupsUsed[player.id] || { stealTime: false, bonusTime: false };
         room.powerupsUsed[player.id] = usage;
+        if (usage.bonusTime) {
+          return sendTo(ws, { type: 'error', message: 'You already used time recharge; you cannot use more powerups this round.' });
+        }
 
         if (msg.powerup === 'reveal-letter') {
           const ownReveals = room.privateReveals[player.id] || [];
@@ -903,8 +906,10 @@ wss.on('connection', (ws) => {
           if (!revealed.length) {
             return sendTo(ws, { type: 'error', message: 'There are no unrevealed letters left in your word.' });
           }
-          const revealPercent = Math.floor((100 / letterCount) * 10) / 10 * 2;
-          const cost = Math.ceil(currentTime * revealPercent / 100);
+          const revealPercent = Math.floor((100 / letterCount) * 10) / 10;
+          const singleRevealCost = Math.ceil(currentTime * revealPercent / 100);
+          const flatMaxTimeCost = Math.ceil(room.blitzMinutes * 60_000 * 0.1);
+          const cost = singleRevealCost * 2 + flatMaxTimeCost;
           if (cost >= currentTime) return sendTo(ws, { type: 'error', message: 'Not enough time remains to reveal a letter.' });
           setBlitzTime(room, player.id, currentTime - cost, now);
           room.privateReveals[player.id] = [...ownReveals, ...revealed];

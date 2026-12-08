@@ -693,6 +693,7 @@
     powerupShop.hidden = false;
     const unavailable = me.resolved || me.timedOut;
     const used = s.myPowerupsUsed || { stealTime: false, bonusTime: false };
+    const powerupsLocked = used.bonusTime;
     const targets = s.players.filter((player) =>
       player.id !== myId && !player.spec && player.online && !player.resolved && !player.timedOut);
     const selectedTargetId = targets.some((player) => player.id === selectedPowerupTargetId)
@@ -710,18 +711,20 @@
       <div class="powerup-shop-content">
       ${unavailable
         ? '<p class="muted">Powerups are available until your word is solved or your time runs out.</p>'
-        : `<p class="muted">Use powerups any time during the question round. Time costs come from your remaining clock.</p>
+        : `<p class="muted">${powerupsLocked
+          ? 'Time recharge used. You cannot use more powerups this round.'
+          : 'Use powerups any time during the question round. Time costs come from your remaining clock.'}</p>
           <div class="powerup-item">
             <strong>Reveal a letter</strong>
             <p class="muted">Privately reveal one letter of your word. Costs some of your remaining time.</p>
-            <button type="button" id="revealLetterBtn" class="primary" aria-keyshortcuts="1" ${s.myPrivateReveals.length >= s.myWordLetterCount ? 'disabled' : ''}>Reveal letter (1)</button>
+            <button type="button" id="revealLetterBtn" class="primary" aria-keyshortcuts="1" ${powerupsLocked || s.myPrivateReveals.length >= s.myWordLetterCount ? 'disabled' : ''}>Reveal letter (1)</button>
           </div>
           <div class="powerup-item">
             <strong>Steal time</strong>
             <p class="muted">Take 20% of an opponent’s current time. Costs 10% of yours and reveals up to two letters of their word to everyone else. Once per round.</p>
             <label for="powerupTarget">Opponent</label>
-            <select id="powerupTarget" ${targets.length ? '' : 'disabled'}>${targetOptions || '<option value="">No eligible opponents</option>'}</select>
-            <button type="button" id="stealTimeBtn" class="primary" aria-keyshortcuts="2" ${used.stealTime || !targets.length ? 'disabled' : ''}>Steal time (2)</button>
+            <select id="powerupTarget" ${powerupsLocked || !targets.length ? 'disabled' : ''}>${targetOptions || '<option value="">No eligible opponents</option>'}</select>
+            <button type="button" id="stealTimeBtn" class="primary" aria-keyshortcuts="2" ${powerupsLocked || used.stealTime || !targets.length ? 'disabled' : ''}>Steal time (2)</button>
           </div>
           <div class="powerup-item">
             <strong>Time boost</strong>
