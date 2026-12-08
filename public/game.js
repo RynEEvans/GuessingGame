@@ -555,7 +555,15 @@
       if (s.phase === 'questioning' && p.id === s.turnId) classes.push('turn');
       let card = '';
       if (p.card) card = `<span class="cardchip">${escapeHtml(p.card)}</span>`;
-      else if (p.id === myId && p.online && s.phase === 'questioning') card = `<span class="cardchip mine">?</span>`;
+      else if (p.id === myId && p.online && s.phase === 'questioning') {
+        const revealedLetters = new Map([
+          ...(s.myPrivateReveals || []).map(({ letterIndex, letter }) => [letterIndex, letter]),
+          ...(s.myStolenReveals || []).map(({ index, letter }) => [index, letter]),
+        ]);
+        const maskedWord = Array.from({ length: s.myWordLetterCount || 0 }, (_, index) =>
+          revealedLetters.has(index) ? escapeHtml(revealedLetters.get(index)) : '?').join('');
+        card = `<span class="cardchip mine" aria-label="Your word, letters shown in order">${maskedWord || '?'}</span>`;
+      }
       const tick = p.resolved ? ' ✓' : p.timedOut ? ' ⌛' : '';
       const specTag = p.spec ? ' <span class="spectag">watching</span>' : '';
       const crown = p.id === s.hostId ? ' <span class="crown" title="Host">👑</span>' : '';
