@@ -69,6 +69,7 @@
   let ws = null;
   let myId = null;
   let logoClicks = 0;
+  let selectedPowerupTargetId = null;
   let notesRoomCode = null;
   let resumeToken = null;
   let autoRejoinPending = false;
@@ -694,11 +695,14 @@
     const used = s.myPowerupsUsed || { stealTime: false, bonusTime: false };
     const targets = s.players.filter((player) =>
       player.id !== myId && !player.spec && player.online && !player.resolved && !player.timedOut);
+    const selectedTargetId = targets.some((player) => player.id === selectedPowerupTargetId)
+      ? selectedPowerupTargetId
+      : targets[0]?.id || '';
     const hints = (s.myPrivateReveals || [])
       .map(({ letter, index }) => `${escapeHtml(letter)} (position ${index + 1})`)
       .join(', ');
     const targetOptions = targets.map((player) =>
-      `<option value="${escapeHtml(player.id)}">${escapeHtml(player.name)}</option>`)
+      `<option value="${escapeHtml(player.id)}" ${player.id === selectedTargetId ? 'selected' : ''}>${escapeHtml(player.name)}</option>`)
       .join('');
 
     powerupShop.innerHTML = `
@@ -729,6 +733,13 @@
     `;
 
     if (unavailable) return;
+    const targetSelect = $('#powerupTarget');
+    if (targetSelect) {
+      selectedPowerupTargetId = targetSelect.value || selectedPowerupTargetId;
+      targetSelect.addEventListener('change', () => {
+        selectedPowerupTargetId = targetSelect.value;
+      });
+    }
     $('#revealLetterBtn').onclick = () => send({ type: 'powerup', powerup: 'reveal-letter' });
     $('#stealTimeBtn').onclick = () => {
       const targetId = $('#powerupTarget').value;
