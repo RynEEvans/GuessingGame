@@ -15,7 +15,7 @@
   "Space": ["galaxy", "asteroid", "black hole", "comet", "nebula", "astronaut", "telescope", "quasar", "eclipse", "rocket"],
   "Musical Instruments": ["piano", "guitar", "drums", "violin", "saxophone", "ukulele", "harmonica", "bagpipes", "maracas", "kazoo"],
   "Fairy Tales": ["cinderella", "snow white", "goldilocks", "pinocchio", "rapunzel", "hansel and gretel", "peter pan", "sleeping beauty", "the three little pigs", "jack and the beanstalk"],
-  "Board Games": ["monopoly", "chess", "clue", "scrabble", "jenga", "candy land", "operation", "dungeons and dragons", "mousetrap", "checkers"],
+  "Tabletop Games": ["monopoly", "chess", "clue", "scrabble", "jenga", "candy land", "operation", "dungeons and dragons", "mousetrap", "checkers"],
   "Weather": ["hurricane", "blizzard", "tornado", "drought", "monsoon", "hail", "fog", "drizzle", "heatwave", "lightning"],
   "Superheroes": ["spiderman", "wonder woman", "iron man", "hulk", "thor", "black panther", "aquaman", "deadpool", "wolverine", "superman"],
   "Desserts": ["cheesecake", "brownie", "churro", "tiramisu", "gelato", "pudding", "macaron", "cobbler", "sundae", "profiterole"],

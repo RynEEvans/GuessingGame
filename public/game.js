@@ -60,6 +60,7 @@
     if (openedAt && Date.now() - openedAt >= 10000) btn.disabled = false;
   }, 250);
   setInterval(updateGameTimer, 1000);
+  setInterval(updatePlayerClocks, 250);
 
   let ws = null;
   let myId = null;
@@ -253,7 +254,10 @@
         autoRejoinPending = false;
         leaveRoomBtn.disabled = false;
       }
-      else if (msg.type === 'state') render(msg);
+      else if (msg.type === 'state') {
+        msg.receivedAt = Date.now();
+        render(msg);
+      }
       else if (msg.type === 'left') {
         clearSavedPlayer();
         resumeToken = null;
@@ -340,6 +344,22 @@
     return [hours, minutes, seconds].map((part) => String(part).padStart(2, '0')).join(':');
   }
 
+  function formatCountdown(milliseconds) {
+    const totalSeconds = Math.ceil(Math.max(0, milliseconds) / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  function updatePlayerClocks() {
+    for (const clock of document.querySelectorAll('[data-blitz-clock]')) {
+      const base = Number(clock.dataset.timeLeft || 0);
+      const receivedAt = Number(clock.dataset.receivedAt || 0);
+      const elapsed = clock.dataset.running === 'true' && receivedAt ? Date.now() - receivedAt : 0;
+      clock.textContent = formatCountdown(base - elapsed);
+    }
+  }
+
   function updateGameTimer() {
     if (!gameStartedAt) {
       gameTimer.hidden = true;
@@ -394,13 +414,35 @@
   soundVolumeInput.addEventListener('input', () => setSoundVolume(soundVolumeInput.value));
   document.addEventListener('keydown', (event) => {
     if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'Escape' && document.activeElement === notesInput) {
+      event.preventDefault();
+      notesInput.blur();
+      return;
+    }
+    if (event.code === 'Space' && document.activeElement === document.body && !roomView.hidden) {
+      event.preventDefault();
+      notesInput.focus();
+      return;
+    }
     const yesButton = $('#yesBtn');
     const noButton = $('#noBtn');
-    const button = event.key === 'ArrowLeft' ? yesButton : event.key === 'ArrowRight' ? noButton : null;
+    const questionButton = $('#qBtn');
+    const guessButton = $('#gBtn');
+    const skipPollButton = $('#skipPollBtn');
+    const button = event.key === 'ArrowLeft'
+      ? (yesButton || questionButton)
+      : event.key === 'ArrowRight'
+        ? (noButton || guessButton)
+        : event.key === 'ArrowDown'
+          ? skipPollButton
+          : null;
     if (!button) return;
     if (document.activeElement !== document.body
       && document.activeElement !== yesButton
-      && document.activeElement !== noButton) return;
+      && document.activeElement !== noButton
+      && document.activeElement !== questionButton
+      && document.activeElement !== guessButton
+      && document.activeElement !== skipPollButton) return;
     event.preventDefault();
     button.click();
   });
@@ -491,11 +533,15 @@
       let card = '';
       if (p.card) card = `<span class="cardchip">${escapeHtml(p.card)}</span>`;
       else if (p.id === myId && p.online && s.phase === 'questioning') card = `<span class="cardchip mine">?</span>`;
-      const tick = p.resolved ? ' ✓' : '';
+      const tick = p.resolved ? ' ✓' : p.timedOut ? ' ⌛' : '';
       const specTag = p.spec ? ' <span class="spectag">watching</span>' : '';
       const crown = p.id === s.hostId ? ' <span class="crown" title="Host">👑</span>' : '';
-      return `<span class="${classes.join(' ')}">${crown}${escapeHtml(p.name)}${tick}${specTag}${card}<span class="score">${p.score}</span></span>`;
+      const clock = s.gameMode === 'blitz' && s.phase === 'questioning' && !p.spec
+        ? `<span class="player-clock" data-blitz-clock data-running="${s.turnId === p.id}" data-time-left="${p.timeRemainingMs || 0}" data-received-at="${s.receivedAt || 0}">${formatCountdown(p.timeRemainingMs || 0)}</span>`
+        : '';
+      return `<span class="${classes.join(' ')}">${crown}${escapeHtml(p.name)}${tick}${specTag}${card}${clock}<span class="score">${p.score}</span></span>`;
     }).join('');
+    updatePlayerClocks();
   }
 
   function renderBanner(s) {
@@ -508,7 +554,8 @@
     else if (s.phase === 'review') text = 'Words are in — vote on each one. Fair for the guesser or not?';
     else if (s.phase === 'questioning') text = `Theme: <b>${escapeHtml(s.category || '?')}</b> · ` + (s.chat === 'voice'
       ? 'Ask your yes/no questions out loud (voice chat), or guess your word outright.'
-      : 'Words on the table. Ask the room yes/no questions, or guess your word outright.');
+      : 'Words on the table. Ask the room yes/no questions, or guess your word outright.')
+      + (s.gameMode === 'blitz' ? ` Blitz: your ${s.blitzMinutes}-minute clock runs on your turns.` : '');
     else if (s.phase === 'reveal') text = `Round ${s.round} over!`;
     else if (s.phase === 'over') text = winner
       ? `🏆 <b>${escapeHtml(winner.name)}</b> wins with ${winner.score} points after ${s.round} round${s.round === 1 ? '' : 's'}!`
@@ -643,6 +690,19 @@
         <div class="setrow"><button id="settingsBtn">⚙ Settings</button></div>
         <div id="settingsPanel" ${settingsOpen ? '' : 'hidden'}>
           ${isHost ? '' : '<div class="muted" style="margin-bottom:6px">Only the host can change these.</div>'}
+          <label class="devlabel" for="gameModeSelect">Game Modes</label>
+          <div class="setting">
+            <label for="gameModeSelect">Mode</label>
+            <select id="gameModeSelect" ${isHost ? '' : 'disabled'}>
+              <option value="standard">Standard</option>
+              <option value="blitz">Blitz</option>
+            </select>
+          </div>
+          <div id="blitzMinutesSetting" class="setting" ${s.gameMode === 'blitz' ? '' : 'hidden'}>
+            <label for="blitzMinutesInput">Time per player each round (minutes)</label>
+            <input id="blitzMinutesInput" type="number" min="1" max="60" step="1" value="${s.blitzMinutes}" ${isHost ? '' : 'disabled'} />
+            <div class="muted">Successful guesses earn points in solve order; timeouts earn the bottom points in timeout order.</div>
+          </div>
           <label class="devlabel" for="catList">Categories</label>
           ${isHost && knownCats.length ? `<div class="category-actions">
             <button type="button" id="selectAllCategories">Select all</button>
@@ -664,6 +724,20 @@
             <button id="catAddBtn" class="primary" ${isHost ? '' : 'disabled'}>Add</button>
           </div>
         </div>`;
+      $('#gameModeSelect').value = s.gameMode;
+      $('#gameModeSelect').onchange = (e) => {
+        $('#blitzMinutesSetting').hidden = e.target.value !== 'blitz';
+        send({ type: 'set-game-mode', gameMode: e.target.value });
+      };
+      $('#blitzMinutesInput').onchange = (e) => {
+        const minutes = Number(e.target.value);
+        if (!e.target.checkValidity() || !Number.isInteger(minutes)) {
+          showError('Choose a Blitz time between 1 and 60 minutes.');
+          e.target.value = String(s.blitzMinutes);
+          return;
+        }
+        send({ type: 'set-blitz-minutes', minutes });
+      };
       $('#chatModeSelect').value = s.chat;
       $('#chatModeSelect').onchange = (e) => send({ type: 'set-chat', chat: e.target.value });
       $('#roundLimitSelect').value = s.roundLimit === null ? 'null' : String(s.roundLimit);
@@ -806,7 +880,7 @@
         const askerName = s.players.find((p) => p.id === poll.askerId)?.name || '?';
         if (poll.askerId === myId) {
           controls.innerHTML = `<div class="muted">Waiting for votes on your question… (${poll.voters}/${poll.needed})</div>
-            <button id="skipPollBtn" class="primary" style="margin-top:10px" data-opened-at="${poll.openedAt || 0}" disabled>Skip (10s)</button>`;
+            <button id="skipPollBtn" class="primary" style="margin-top:10px" data-opened-at="${poll.openedAt || 0}" aria-keyshortcuts="ArrowDown" disabled>Skip (10s)</button>`;
           $('#skipPollBtn').onclick = () => send({ type: 'skip' });
         } else if (poll.myVote !== null) {
           controls.innerHTML = `<div class="muted">${escapeHtml(askerName)} asks: “${escapeHtml(poll.question)}” — you voted. Waiting (${poll.voters}/${poll.needed})…</div>`;
@@ -826,13 +900,18 @@
         return;
       }
 
+      if (me.timedOut) {
+        controls.innerHTML = `<div class="muted">Your Blitz time is up. Waiting for the round to finish…</div>`;
+        return;
+      }
+
       if (myId === s.turnId) {
         controls.innerHTML = `
           <div class="row">
-            <button id="qBtn" class="primary">Question?</button>
-            <button id="gBtn" class="guess">Guess!</button>
+            <button id="qBtn" class="primary" aria-keyshortcuts="ArrowLeft">Question?</button>
+            <button id="gBtn" class="guess" aria-keyshortcuts="ArrowRight">Guess!</button>
           </div>
-          <div class="muted" style="margin-top:8px">Pick one — it locks in how you play this turn.</div>`;
+          <div class="muted" style="margin-top:8px">Pick one — ← Question · → Guess</div>`;
         $('#qBtn').onclick = () => {
           send({ type: 'turn-choice', choice: 'question' });
           if (s.chat === 'voice') {

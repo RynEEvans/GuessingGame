@@ -188,6 +188,7 @@ function publicState(room, forId) {
   const revealAll = room.phase === 'reveal' || room.phase === 'over';
   const viewer = room.players.find((p) => p.id === forId);
   const hideSpectatorCards = viewer?.spec && !room.spectatorCardsVisible;
+  const now = Date.now();
   const order = roundOrder(room);
   const deal = {};
   const n = order.length;
@@ -216,6 +217,8 @@ function publicState(room, forId) {
     type: 'state',
     code: room.code,
     chat: room.chat,
+    gameMode: room.gameMode,
+    blitzMinutes: room.blitzMinutes,
     category: room.category,
     categoryWords: room.category ? (CATEGORIES[room.category] || room.customCategories[room.category] || []) : [],
     categories: {
@@ -273,6 +276,13 @@ function publicState(room, forId) {
         score: p.score,
         online: isOnline(p),
         spec: !!p.spec,
+        timeRemainingMs: room.gameMode === 'blitz'
+          ? Math.max(0, (room.blitzRemainingMs[p.id] ?? room.blitzMinutes * 60_000)
+            - (room.phase === 'questioning' && room.turnId === p.id && room.turnStartedAt != null
+              ? now - room.turnStartedAt
+              : 0))
+          : null,
+        timedOut: !!s?.timedOut,
         card: s ? (visible ? s.word : null) : null,
         giverId: s ? s.giverId : null,
         resolved: s ? s.resolved : false,
@@ -310,6 +320,7 @@ function removePlayer(room, target, departureText, restartText) {
   delete room.pendingSecrets[target.id];
   delete room.secrets[target.id];
   delete room.turnStats[target.id];
+  delete room.blitzRemainingMs[target.id];
   room.reviews = room.reviews.filter((review) =>
     review.giverId !== target.id && review.targetId !== target.id);
   for (const review of room.reviews) delete review.votes[target.id];
@@ -363,6 +374,13 @@ function solveAward(room) {
   return Math.max(0, n - 1 - done);
 }
 
+function activeRoundPlayers(room) {
+  return onlineInOrder(room).filter((p) => {
+    const secret = room.secrets[p.id];
+    return secret && !secret.resolved && !secret.timedOut;
+  });
+}
+
 function beginTurn(room, playerId) {
   room.turnId = playerId;
   room.turnStartedAt = Date.now();
@@ -386,12 +404,41 @@ function turnStatsFor(room, playerId) {
 function recordTurnDuration(room, playerId) {
   if (room.turnId !== playerId || room.turnStartedAt == null || room.turnActionRecorded) return;
   const durationMs = Math.max(0, Date.now() - room.turnStartedAt);
+  if (room.gameMode === 'blitz') {
+    const remaining = room.blitzRemainingMs[playerId] ?? room.blitzMinutes * 60_000;
+    room.blitzRemainingMs[playerId] = Math.max(0, remaining - durationMs);
+  }
   const stats = turnStatsFor(room, playerId);
   stats.turns += 1;
   stats.totalMs += durationMs;
   stats.lastMs = durationMs;
   stats.maxMs = Math.max(stats.maxMs, durationMs);
   room.turnActionRecorded = true;
+}
+
+function expireBlitzTurn(room, now = Date.now()) {
+  if (room.gameMode !== 'blitz' || room.phase !== 'questioning'
+    || room.turnId == null || room.turnStartedAt == null || room.turnActionRecorded) return false;
+  const playerId = room.turnId;
+  const remaining = room.blitzRemainingMs[playerId] ?? room.blitzMinutes * 60_000;
+  if (now - room.turnStartedAt < remaining) return false;
+
+  const player = room.players.find((p) => p.id === playerId);
+  const secret = room.secrets[playerId];
+  if (!player || !secret || secret.resolved || secret.timedOut) return false;
+  recordTurnDuration(room, playerId);
+  secret.timedOut = true;
+  const award = room.blitzTimeoutCount;
+  room.blitzTimeoutCount += 1;
+  player.score += award;
+  room.poll = null;
+  pushLog(room, {
+    type: 'system',
+    text: `${player.name} ran out of time and earned ${award} point${award === 1 ? '' : 's'}.`,
+  });
+  if (activeRoundPlayers(room).length === 0) endRound(room);
+  else advanceTurn(room);
+  return true;
 }
 
 function advanceTurn(room) {
@@ -412,7 +459,7 @@ function advanceTurn(room) {
   for (let k = 1; k <= n; k++) {
     const nextIdx = (idx + k + n) % n;
     const next = order[nextIdx];
-    if (!room.secrets[next.id]?.resolved) {
+    if (!room.secrets[next.id]?.resolved && !room.secrets[next.id]?.timedOut) {
       if (idx >= 0 && nextIdx <= idx) room.rotation += 1;
       beginTurn(room, next.id);
       return;
@@ -443,7 +490,7 @@ function endRound(room) {
     const giver = room.players.find((g) => g.id === room.secrets[p.id].giverId);
     pushLog(room, {
       type: 'sys',
-      text: `${p.name}${room.secrets[p.id].resolved ? ' solved' : ' revealed (last one left)'} "${room.secrets[p.id].word}" (given by ${giver.name}).`,
+      text: `${p.name}${room.secrets[p.id].resolved ? ' solved' : room.secrets[p.id].timedOut ? ' timed out on' : ' revealed (last one left)'} "${room.secrets[p.id].word}" (given by ${giver.name}).`,
     });
   }
   if (room.roundLimit !== null && room.round >= room.roundLimit) {
@@ -486,6 +533,8 @@ function startAssignmentRound(room, msg) {
   room.turnStartedAt = null;
   room.turnActionRecorded = false;
   const online = onlineInOrder(room);
+  room.blitzRemainingMs = Object.fromEntries(online.map((p) => [p.id, room.blitzMinutes * 60_000]));
+  room.blitzTimeoutCount = 0;
   let order = shuffle([...online]);
   if (room.prevCycle && online.length > 2) {
     for (let t = 0; t < 30 && cycleKey(order) === room.prevCycle; t++) {
@@ -546,6 +595,12 @@ const httpServer = http.createServer(async (req, res) => {
 
 const wss = new WebSocketServer({ server: httpServer });
 
+setInterval(() => {
+  for (const room of rooms.values()) {
+    if (expireBlitzTurn(room)) broadcast(room);
+  }
+}, 100);
+
 wss.on('connection', (ws) => {
   sendTo(ws, { type: 'meta', categories: Object.keys(CATEGORIES) });
 
@@ -557,6 +612,9 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    const activeRoom = findRoom(ws);
+    if (activeRoom && expireBlitzTurn(activeRoom)) broadcast(activeRoom);
+
     switch (msg.type) {
       case 'create': {
         const name = String(msg.name || '').trim().slice(0, 20);
@@ -565,6 +623,8 @@ wss.on('connection', (ws) => {
         const room = {
           code: randomCode(),
           chat: msg.chat === 'voice' ? 'voice' : 'text',
+          gameMode: 'standard',
+          blitzMinutes: 5,
           players: [player],
           phase: 'lobby',
           round: 0,
@@ -589,6 +649,8 @@ wss.on('connection', (ws) => {
           gameEndedAt: null,
           turnStartedAt: null,
           turnActionRecorded: false,
+          blitzRemainingMs: {},
+          blitzTimeoutCount: 0,
           turnStats: {},
           submittedSecrets: {},
           pendingSecrets: {},
@@ -770,7 +832,7 @@ wss.on('connection', (ws) => {
         if (isSolve(guess, my.word)) {
           resolvePlayer(room, player);
           const left = onlineInOrder(room).filter((p) => !room.secrets[p.id]?.resolved).length;
-          if (left <= 1) endRound(room);
+          if (room.gameMode === 'blitz' ? activeRoundPlayers(room).length === 0 : left <= 1) endRound(room);
           else advanceTurn(room);
         } else {
           pushLog(room, { type: 'guess', who: player.id, text: guess });
@@ -895,6 +957,7 @@ wss.on('connection', (ws) => {
         order.push(target);
         room.seatOrder = order;
         room.secrets[target.id] = { word, giverId: player.id, resolved: false };
+        if (room.gameMode === 'blitz') room.blitzRemainingMs[target.id] = room.blitzMinutes * 60_000;
         pushLog(room, { type: 'system', text: `${player.name} brought ${target.name} into the game.` });
         sendTo(ws, { type: 'dev-result', message: `${target.name} is now playing and has a word to guess.` });
         broadcast(room);
@@ -1032,6 +1095,39 @@ wss.on('connection', (ws) => {
         if (!player || player.id !== room.hostId) return sendTo(ws, { type: 'error', message: 'Only the room host can change settings.' });
         if (room.phase !== 'lobby') return sendTo(ws, { type: 'error', message: 'Only changeable before the game starts.' });
         room.chat = msg.chat === 'voice' ? 'voice' : 'text';
+        broadcast(room);
+        break;
+      }
+
+      case 'set-game-mode': {
+        const room = findRoom(ws);
+        if (!room) return;
+        const player = playerOf(room, ws);
+        if (!player || player.id !== room.hostId) {
+          return sendTo(ws, { type: 'error', message: 'Only the room host can change settings.' });
+        }
+        if (room.phase !== 'lobby') return sendTo(ws, { type: 'error', message: 'Game mode can only be changed before the game starts.' });
+        if (msg.gameMode !== 'standard' && msg.gameMode !== 'blitz') {
+          return sendTo(ws, { type: 'error', message: 'Choose Standard or Blitz.' });
+        }
+        room.gameMode = msg.gameMode;
+        broadcast(room);
+        break;
+      }
+
+      case 'set-blitz-minutes': {
+        const room = findRoom(ws);
+        if (!room) return;
+        const player = playerOf(room, ws);
+        if (!player || player.id !== room.hostId) {
+          return sendTo(ws, { type: 'error', message: 'Only the room host can change settings.' });
+        }
+        if (room.phase !== 'lobby') return sendTo(ws, { type: 'error', message: 'Blitz time can only be changed before the game starts.' });
+        const minutes = Number(msg.minutes);
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
+          return sendTo(ws, { type: 'error', message: 'Choose a Blitz time between 1 and 60 minutes.' });
+        }
+        room.blitzMinutes = minutes;
         broadcast(room);
         break;
       }
