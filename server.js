@@ -331,7 +331,7 @@ function publicState(room, forId) {
       ...reveal,
       letterIndex: ownWordLetterPositions.indexOf(reveal.index),
     })),
-    myStolenReveals: room.stolenReveals[forId] || [],
+    myOwnerReveals: room.ownerReveals[forId] || [],
     myWordLetterCount: ownWordLetterPositions.length,
     myPowerupsUsed: room.powerupsUsed[forId] || { stealTime: false, bonusTime: false },
   };
@@ -344,6 +344,12 @@ function broadcast(room) {
     if (isOnline(p)) {
       p.ws.send(JSON.stringify(publicState(room, p.id)));
     }
+  }
+}
+
+function broadcastSound(room, sound) {
+  for (const p of room.players) {
+    if (isOnline(p)) sendTo(p.ws, { type: 'sound', sound });
   }
 }
 
@@ -367,7 +373,7 @@ function removePlayer(room, target, departureText, restartText) {
   delete room.blitzRemainingMs[target.id];
   delete room.privateReveals[target.id];
   delete room.publicReveals[target.id];
-  delete room.stolenReveals[target.id];
+  delete room.ownerReveals[target.id];
   delete room.powerupsUsed[target.id];
   room.reviews = room.reviews.filter((review) =>
     review.giverId !== target.id && review.targetId !== target.id);
@@ -585,7 +591,7 @@ function startAssignmentRound(room, msg) {
   room.blitzTimeoutCount = 0;
   room.privateReveals = {};
   room.publicReveals = {};
-  room.stolenReveals = {};
+  room.ownerReveals = {};
   room.powerupsUsed = Object.fromEntries(online.map((p) => [p.id, { stealTime: false, bonusTime: false }]));
   let order = shuffle([...online]);
   if (room.prevCycle && online.length > 2) {
@@ -705,7 +711,7 @@ wss.on('connection', (ws) => {
           blitzTimeoutCount: 0,
           privateReveals: {},
           publicReveals: {},
-          stolenReveals: {},
+          ownerReveals: {},
           powerupsUsed: {},
           turnStats: {},
           submittedSecrets: {},
@@ -897,12 +903,13 @@ wss.on('connection', (ws) => {
           if (!revealed.length) {
             return sendTo(ws, { type: 'error', message: 'There are no unrevealed letters left in your word.' });
           }
-          const cost = Math.ceil(currentTime * letterCount / 100);
+          const revealPercent = Math.floor((100 / letterCount) * 10) / 10 * 2;
+          const cost = Math.ceil(currentTime * revealPercent / 100);
           if (cost >= currentTime) return sendTo(ws, { type: 'error', message: 'Not enough time remains to reveal a letter.' });
           setBlitzTime(room, player.id, currentTime - cost, now);
           room.privateReveals[player.id] = [...ownReveals, ...revealed];
           pushLog(room, {
-            type: 'system',
+            type: 'powerup',
             text: `You revealed ${describeLetters(revealed)} of your word. Some of your remaining time was used.`,
             onlyId: player.id,
           });
@@ -928,19 +935,19 @@ wss.on('connection', (ws) => {
           setBlitzTime(room, target.id, targetTime - taken, now);
           room.publicReveals[target.id] = [...publicReveals, ...revealed];
           const targetLetterPositions = letterPositions(targetSecret.word);
-          const stolenReveals = revealed.map(({ index, letter }) => ({
+          const ownerReveals = revealed.map(({ index, letter }) => ({
             index: targetLetterPositions.indexOf(index),
             letter,
           }));
-          room.stolenReveals[target.id] = [...(room.stolenReveals[target.id] || []), ...stolenReveals];
+          room.ownerReveals[target.id] = [...(room.ownerReveals[target.id] || []), ...ownerReveals];
           usage.stealTime = true;
           pushLog(room, {
-            type: 'system',
+            type: 'powerup',
             text: `${player.name} took 20% of ${target.name}'s remaining time and revealed ${describeLetters(revealed)} of ${target.name}'s word to everyone else.`,
             excludeId: target.id,
           });
           pushLog(room, {
-            type: 'system',
+            type: 'powerup',
             text: `${player.name} took 20% of your remaining time. Letters from your word are shown beside your name.`,
             onlyId: target.id,
           });
@@ -961,8 +968,14 @@ wss.on('connection', (ws) => {
           usage.bonusTime = true;
           for (const { target, previous, revealed } of reveals) {
             room.publicReveals[target.id] = [...previous, ...revealed];
+            const targetLetterPositions = letterPositions(room.secrets[target.id].word);
+            const ownerReveals = revealed.map(({ index, letter }) => ({
+              index: targetLetterPositions.indexOf(index),
+              letter,
+            }));
+            room.ownerReveals[target.id] = [...(room.ownerReveals[target.id] || []), ...ownerReveals];
             pushLog(room, {
-              type: 'system',
+              type: 'powerup',
               text: `${player.name} gained 30% more time and revealed ${describeLetters(revealed)} of ${target.name}'s word to everyone except ${target.name}.`,
               excludeId: target.id,
             });
@@ -970,6 +983,7 @@ wss.on('connection', (ws) => {
         } else {
           return sendTo(ws, { type: 'error', message: 'Choose a valid powerup.' });
         }
+        broadcastSound(room, 'powerup');
         broadcast(room);
         break;
       }
@@ -1122,7 +1136,7 @@ wss.on('connection', (ws) => {
           room.powerupsUsed[target.id] = { stealTime: false, bonusTime: false };
           room.privateReveals[target.id] = [];
           room.publicReveals[target.id] = [];
-          room.stolenReveals[target.id] = [];
+          room.ownerReveals[target.id] = [];
         }
         pushLog(room, { type: 'system', text: `${player.name} brought ${target.name} into the game.` });
         sendTo(ws, { type: 'dev-result', message: `${target.name} is now playing and has a word to guess.` });

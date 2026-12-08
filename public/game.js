@@ -41,9 +41,11 @@
   const voteSound = new Audio('/sounds/notifcation.mp3');
   const incorrectGuessSound = new Audio('/sounds/buzzer-error.mp3');
   const correctGuessSound = new Audio('/sounds/grunt-birthday-party.mp3');
+  const powerupSound = new Audio('/sounds/power-up-sfx.mp3');
   voteSound.preload = 'auto';
   incorrectGuessSound.preload = 'auto';
   correctGuessSound.preload = 'auto';
+  powerupSound.preload = 'auto';
 
   const devConsole = $('#devConsole');
   const devStatus = $('#devStatus');
@@ -75,7 +77,6 @@
   let gameEndedAt = null;
   let pollWasOpen = false;
   let previousLogLength = null;
-  let wasMyCardResolved = false;
   const playerSessionKey = 'guessing-game-player';
   const soundVolumeStorageKey = 'guessing-game-sound-volume';
 
@@ -260,6 +261,9 @@
         msg.receivedAt = Date.now();
         render(msg);
       }
+      else if (msg.type === 'sound' && msg.sound === 'powerup') {
+        playSound(powerupSound);
+      }
       else if (msg.type === 'left') {
         clearSavedPlayer();
         resumeToken = null;
@@ -388,7 +392,7 @@
   function setSoundVolume(value, save = true) {
     const volume = Number(value);
     const normalizedVolume = volume / 100;
-    for (const sound of [voteSound, incorrectGuessSound, correctGuessSound]) {
+    for (const sound of [voteSound, incorrectGuessSound, correctGuessSound, powerupSound]) {
       sound.volume = normalizedVolume;
     }
     soundVolumeInput.value = String(volume);
@@ -484,15 +488,14 @@
 
     if (previousLogLength !== null) {
       const newEntries = s.log.slice(previousLogLength);
-      if (newEntries.some((entry) => entry.type === 'guess' && entry.who === myId)) {
+      if (newEntries.some((entry) => entry.type === 'guess')) {
         playSound(incorrectGuessSound);
       }
-      if (!wasMyCardResolved && me?.resolved) {
+      if (newEntries.some((entry) => entry.type === 'win')) {
         playSound(correctGuessSound);
       }
     }
     previousLogLength = s.log.length;
-    wasMyCardResolved = !!me?.resolved;
 
     if (me) {
       joinView.hidden = true;
@@ -558,7 +561,7 @@
       else if (p.id === myId && p.online && s.phase === 'questioning') {
         const revealedLetters = new Map([
           ...(s.myPrivateReveals || []).map(({ letterIndex, letter }) => [letterIndex, letter]),
-          ...(s.myStolenReveals || []).map(({ index, letter }) => [index, letter]),
+          ...(s.myOwnerReveals || []).map(({ index, letter }) => [index, letter]),
         ]);
         const maskedWord = Array.from({ length: s.myWordLetterCount || 0 }, (_, index) =>
           revealedLetters.has(index) ? escapeHtml(revealedLetters.get(index)) : '?').join('');
@@ -1060,7 +1063,9 @@
     logEl.innerHTML = '';
     for (const entry of s.log) {
       const li = document.createElement('li');
-      if (entry.type === 'system' || entry.type === 'sys') {
+      if (entry.type === 'powerup') {
+        li.innerHTML = `<span class="powerup-log">${escapeHtml(entry.text)}</span>`;
+      } else if (entry.type === 'system' || entry.type === 'sys') {
         li.innerHTML = `<span class="sys">${escapeHtml(entry.text)}</span>`;
       } else if (entry.type === 'q') {
         const who = s.players.find((p) => p.id === entry.who);

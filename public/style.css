@@ -491,6 +491,7 @@ details[open] > .panel-summary::after { content: "-"; }
 .log li:last-child { border-bottom: none; }
 .log .who { font-weight: 700; color: var(--accent); }
 .log .sys { color: var(--muted); font-style: italic; }
+.log .powerup-log { color: var(--warn); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
 .log .yes { color: var(--accent2); }
 .log .no { color: var(--danger); }
 .log .win { color: var(--accent2); font-weight: 700; }
