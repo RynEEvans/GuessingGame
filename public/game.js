@@ -18,6 +18,7 @@
   const gameTimer = $('#gameTimer');
   const spectatorVisibilityControl = $('#spectatorVisibilityControl');
   const showSpectatorCards = $('#showSpectatorCards');
+  const notesPanel = $('#notesPanel');
   const notesInput = $('#notesInput');
   const notesBold = $('#notesBold');
   const notesItalic = $('#notesItalic');
@@ -26,6 +27,7 @@
   const notesX = $('#notesX');
   const notesCheck = $('#notesCheck');
   const notesStatus = $('#notesStatus');
+  const powerupShop = $('#powerupShop');
   const banner = $('#banner');
   const prompt = $('#prompt');
   const controls = $('#controls');
@@ -421,16 +423,35 @@
     }
     if (event.code === 'Space' && document.activeElement === document.body && !roomView.hidden) {
       event.preventDefault();
+      notesPanel.open = true;
       notesInput.focus();
       return;
+    }
+    if (/^[123]$/.test(event.key) && !roomView.hidden && !powerupShop.hidden) {
+      const activeElement = document.activeElement;
+      const isEditing = activeElement.isContentEditable
+        || ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeElement.tagName);
+      if (!isEditing) {
+        const powerupButton = $({
+          1: '#revealLetterBtn',
+          2: '#stealTimeBtn',
+          3: '#bonusTimeBtn',
+        }[event.key]);
+        if (powerupButton && !powerupButton.disabled) {
+          event.preventDefault();
+          powerupButton.click();
+          return;
+        }
+      }
     }
     const yesButton = $('#yesBtn');
     const noButton = $('#noBtn');
     const questionButton = $('#qBtn');
     const guessButton = $('#gBtn');
+    const voiceDoneButton = $('#voiceDoneBtn');
     const skipPollButton = $('#skipPollBtn');
     const button = event.key === 'ArrowLeft'
-      ? (yesButton || questionButton)
+      ? (yesButton || voiceDoneButton || questionButton)
       : event.key === 'ArrowRight'
         ? (noButton || guessButton)
         : event.key === 'ArrowDown'
@@ -442,6 +463,7 @@
       && document.activeElement !== noButton
       && document.activeElement !== questionButton
       && document.activeElement !== guessButton
+      && document.activeElement !== voiceDoneButton
       && document.activeElement !== skipPollButton) return;
     event.preventDefault();
     button.click();
@@ -497,6 +519,7 @@
     renderBanner(s);
     renderPrompt(s, me);
     renderControls(s, me);
+    renderPowerupShop(s, me);
     renderLog(s);
   }
 
@@ -648,6 +671,61 @@
     </div>`;
   }
 
+  function renderPowerupShop(s, me) {
+    if (s.gameMode !== 'blitz' || s.phase !== 'questioning' || !me || me.spec) {
+      powerupShop.hidden = true;
+      powerupShop.innerHTML = '';
+      return;
+    }
+
+    powerupShop.hidden = false;
+    const unavailable = me.resolved || me.timedOut;
+    const used = s.myPowerupsUsed || { stealTime: false, bonusTime: false };
+    const targets = s.players.filter((player) =>
+      player.id !== myId && !player.spec && player.online && !player.resolved && !player.timedOut);
+    const hints = (s.myPrivateReveals || [])
+      .map(({ letter, index }) => `${escapeHtml(letter)} (position ${index + 1})`)
+      .join(', ');
+    const targetOptions = targets.map((player) =>
+      `<option value="${escapeHtml(player.id)}">${escapeHtml(player.name)}</option>`)
+      .join('');
+
+    powerupShop.innerHTML = `
+      <summary class="panel-summary"><span class="panel-title" role="heading" aria-level="2">Time powerup shop</span></summary>
+      <div class="powerup-shop-content">
+      ${unavailable
+        ? '<p class="muted">Powerups are available until your word is solved or your time runs out.</p>'
+        : `<p class="muted">Use powerups any time during the question round. Time costs come from your remaining clock.</p>
+          <div class="powerup-item">
+            <strong>Reveal a letter</strong>
+            <p class="muted">Privately reveal one letter of your word. Costs some of your remaining time.</p>
+            <button type="button" id="revealLetterBtn" class="primary" aria-keyshortcuts="1" ${s.myPrivateReveals.length >= s.myWordLetterCount ? 'disabled' : ''}>Reveal letter (1)</button>
+          </div>
+          <div class="powerup-item">
+            <strong>Steal time</strong>
+            <p class="muted">Take 20% of an opponent’s current time. Costs 10% of yours and reveals up to two letters of their word to everyone else. Once per round.</p>
+            <label for="powerupTarget">Opponent</label>
+            <select id="powerupTarget" ${targets.length ? '' : 'disabled'}>${targetOptions || '<option value="">No eligible opponents</option>'}</select>
+            <button type="button" id="stealTimeBtn" class="primary" aria-keyshortcuts="2" ${used.stealTime || !targets.length ? 'disabled' : ''}>Steal time (2)</button>
+          </div>
+          <div class="powerup-item">
+            <strong>Time boost</strong>
+            <p class="muted">Add 30% of your round’s max time. Once per round; reveals up to two letters from every player’s word to everyone except its owner.</p>
+            <button type="button" id="bonusTimeBtn" class="primary" aria-keyshortcuts="3" ${used.bonusTime ? 'disabled' : ''}>Add time (3)</button>
+          </div>
+          ${hints ? `<p class="powerup-hints"><strong>Your private hints:</strong> ${hints}</p>` : ''}`}
+      </div>
+    `;
+
+    if (unavailable) return;
+    $('#revealLetterBtn').onclick = () => send({ type: 'powerup', powerup: 'reveal-letter' });
+    $('#stealTimeBtn').onclick = () => {
+      const targetId = $('#powerupTarget').value;
+      if (targetId) send({ type: 'powerup', powerup: 'steal-time', targetId });
+    };
+    $('#bonusTimeBtn').onclick = () => send({ type: 'powerup', powerup: 'bonus-time' });
+  }
+
   function renderControls(s, me) {
     const prevSecret = controls.querySelector('#secretInput')?.value || '';
     controls.innerHTML = '';
@@ -701,7 +779,7 @@
           <div id="blitzMinutesSetting" class="setting" ${s.gameMode === 'blitz' ? '' : 'hidden'}>
             <label for="blitzMinutesInput">Time per player each round (minutes)</label>
             <input id="blitzMinutesInput" type="number" min="1" max="60" step="1" value="${s.blitzMinutes}" ${isHost ? '' : 'disabled'} />
-            <div class="muted">Successful guesses earn points in solve order; timeouts earn the bottom points in timeout order.</div>
+            <div class="muted">Successful guesses earn their solve-order points plus 1 bonus; timeouts earn the bottom points in timeout order.</div>
           </div>
           <label class="devlabel" for="catList">Categories</label>
           ${isHost && knownCats.length ? `<div class="category-actions">
@@ -917,7 +995,7 @@
           if (s.chat === 'voice') {
             controls.innerHTML = `
               <div class="muted">Ask your yes/no question out loud, then open the vote for the room.</div>
-              <button id="voiceDoneBtn" class="primary" style="margin-top:10px">Open the vote</button>`;
+              <button id="voiceDoneBtn" class="primary" style="margin-top:10px" aria-keyshortcuts="ArrowLeft">Open the vote (←)</button>`;
             $('#voiceDoneBtn').onclick = () => send({ type: 'question', voice: true });
             return;
           }

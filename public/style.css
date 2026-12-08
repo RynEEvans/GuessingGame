@@ -122,15 +122,32 @@ button.guess { background: var(--accent2); color: #06351f; font-weight: 700; }
   gap: clamp(12px, 1.5vw, 22px);
 }
 .game-column { min-width: 0; }
-.notes-panel {
+.room-sidebar {
   position: sticky;
   top: 16px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  align-self: start;
+}
+.notes-panel {
   padding: 14px;
   background: var(--panel);
   border: var(--border);
   border-radius: var(--radius);
 }
-.notes-panel label { display: block; margin-bottom: 8px; font-weight: 700; }
+.panel-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.panel-summary::-webkit-details-marker { display: none; }
+.panel-summary::after { content: "+"; color: var(--muted); font-size: 20px; line-height: 1; }
+details[open] > .panel-summary::after { content: "-"; }
+.panel-title { font-weight: 700; }
 .notes-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
 .notes-toolbar button {
   min-width: 38px;
@@ -166,6 +183,34 @@ button.guess { background: var(--accent2); color: #06351f; font-weight: 700; }
 .notes-editor:focus { border-color: var(--accent); }
 .notes-editor:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
 .notes-panel .muted { margin: 8px 0 0; }
+.powerup-shop {
+  min-width: 0;
+  padding: 14px;
+  background: var(--panel);
+  border: var(--border);
+  border-radius: var(--radius);
+}
+.powerup-shop .panel-title { font-size: 17px; }
+.powerup-shop-content { margin-top: 8px; }
+.powerup-shop-content > .muted { margin: 0 0 10px; }
+.powerup-item {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px;
+  background: var(--panel2);
+  border-radius: 8px;
+}
+.powerup-item p { margin: 0; }
+.powerup-item label { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.powerup-item button { padding: 9px 12px; }
+.powerup-hints {
+  margin: 10px 0 0;
+  padding: 9px 10px;
+  background: #13385c;
+  border-radius: 8px;
+  font-size: 13px;
+}
 
 .roombar {
   display: flex;
@@ -455,7 +500,7 @@ button.guess { background: var(--accent2); color: #06351f; font-weight: 700; }
 
 @media (max-width: 900px) {
   .room-layout { grid-template-columns: minmax(0, 1fr); }
-  .notes-panel { position: static; }
+  .room-sidebar { position: static; }
   .notes-editor { height: clamp(180px, 38vh, 320px); }
   .roombar { align-items: flex-start; flex-wrap: wrap; }
 }

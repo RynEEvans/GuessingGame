@@ -102,6 +102,39 @@ function shuffle(arr) {
   return arr;
 }
 
+function letterPositions(word) {
+  const positions = [];
+  for (let index = 0; index < word.length; index++) {
+    if (/[a-z0-9]/i.test(word[index])) positions.push(index);
+  }
+  return positions;
+}
+
+function chooseLetters(word, existing, count) {
+  const revealed = new Set(existing.map((entry) => entry.index));
+  const available = shuffle(letterPositions(word).filter((index) => !revealed.has(index)));
+  return available.slice(0, count).map((index) => ({ index, letter: word[index] }));
+}
+
+function describeLetters(entries) {
+  return entries.map(({ index, letter }) => `"${letter}" at position ${index + 1}`).join(', ');
+}
+
+function currentBlitzTime(room, playerId, now = Date.now()) {
+  const stored = room.blitzRemainingMs[playerId] ?? room.blitzMinutes * 60_000;
+  const elapsed = room.phase === 'questioning' && room.turnId === playerId && room.turnStartedAt != null
+    ? now - room.turnStartedAt
+    : 0;
+  return Math.max(0, stored - elapsed);
+}
+
+function setBlitzTime(room, playerId, milliseconds, now = Date.now()) {
+  const elapsed = room.phase === 'questioning' && room.turnId === playerId && room.turnStartedAt != null
+    ? Math.max(0, now - room.turnStartedAt)
+    : 0;
+  room.blitzRemainingMs[playerId] = Math.max(0, milliseconds) + elapsed;
+}
+
 function cycleKey(order) {
   const n = order.length;
   const pairs = [];
@@ -231,7 +264,8 @@ function publicState(room, forId) {
     roundLimit: room.roundLimit,
     roomCodeHidden: room.roomCodeHidden,
     closedToNewPlayers: room.closedToNewPlayers,
-    log: room.log,
+    log: room.log.filter((entry) =>
+      (!entry.onlyId || entry.onlyId === forId) && (!entry.excludeId || entry.excludeId !== forId)),
     winnerId: room.winnerId,
     gameStartedAt: room.gameStartedAt,
     gameEndedAt: room.gameEndedAt,
@@ -290,6 +324,9 @@ function publicState(room, forId) {
     }),
     myHasCard: !!room.secrets[forId],
     myTargetId: deal[forId] ?? null,
+    myPrivateReveals: room.privateReveals[forId] || [],
+    myWordLetterCount: room.secrets[forId] ? letterPositions(room.secrets[forId].word).length : 0,
+    myPowerupsUsed: room.powerupsUsed[forId] || { stealTime: false, bonusTime: false },
   };
 
   return state;
@@ -321,6 +358,9 @@ function removePlayer(room, target, departureText, restartText) {
   delete room.secrets[target.id];
   delete room.turnStats[target.id];
   delete room.blitzRemainingMs[target.id];
+  delete room.privateReveals[target.id];
+  delete room.publicReveals[target.id];
+  delete room.powerupsUsed[target.id];
   room.reviews = room.reviews.filter((review) =>
     review.giverId !== target.id && review.targetId !== target.id);
   for (const review of room.reviews) delete review.votes[target.id];
@@ -472,7 +512,7 @@ function advanceTurn(room) {
 
 function resolvePlayer(room, receiver) {
   const secret = room.secrets[receiver.id];
-  const award = solveAward(room);
+  const award = solveAward(room) + (room.gameMode === 'blitz' ? 1 : 0);
   secret.resolved = true;
   receiver.score += award;
   const giver = room.players.find((p) => p.id === secret.giverId);
@@ -535,6 +575,9 @@ function startAssignmentRound(room, msg) {
   const online = onlineInOrder(room);
   room.blitzRemainingMs = Object.fromEntries(online.map((p) => [p.id, room.blitzMinutes * 60_000]));
   room.blitzTimeoutCount = 0;
+  room.privateReveals = {};
+  room.publicReveals = {};
+  room.powerupsUsed = Object.fromEntries(online.map((p) => [p.id, { stealTime: false, bonusTime: false }]));
   let order = shuffle([...online]);
   if (room.prevCycle && online.length > 2) {
     for (let t = 0; t < 30 && cycleKey(order) === room.prevCycle; t++) {
@@ -651,6 +694,9 @@ wss.on('connection', (ws) => {
           turnActionRecorded: false,
           blitzRemainingMs: {},
           blitzTimeoutCount: 0,
+          privateReveals: {},
+          publicReveals: {},
+          powerupsUsed: {},
           turnStats: {},
           submittedSecrets: {},
           pendingSecrets: {},
@@ -814,6 +860,104 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'powerup': {
+        const room = findRoom(ws);
+        if (!room) return;
+        const player = playerOf(room, ws);
+        if (!player) return;
+        if (room.gameMode !== 'blitz' || room.phase !== 'questioning') {
+          return sendTo(ws, { type: 'error', message: 'Powerups are only available during a Blitz question round.' });
+        }
+        if (player.spec) return sendTo(ws, { type: 'error', message: 'Spectators can’t use powerups.' });
+        const secret = room.secrets[player.id];
+        if (!secret || secret.resolved || secret.timedOut) {
+          return sendTo(ws, { type: 'error', message: 'Powerups are available until your word is solved or your time runs out.' });
+        }
+
+        const now = Date.now();
+        const currentTime = currentBlitzTime(room, player.id, now);
+        if (currentTime <= 0) return sendTo(ws, { type: 'error', message: 'You have no time left to use a powerup.' });
+        const usage = room.powerupsUsed[player.id] || { stealTime: false, bonusTime: false };
+        room.powerupsUsed[player.id] = usage;
+
+        if (msg.powerup === 'reveal-letter') {
+          const ownReveals = room.privateReveals[player.id] || [];
+          const letterCount = letterPositions(secret.word).length;
+          const revealed = chooseLetters(secret.word, ownReveals, 1);
+          if (!revealed.length) {
+            return sendTo(ws, { type: 'error', message: 'There are no unrevealed letters left in your word.' });
+          }
+          const cost = Math.ceil(currentTime * letterCount / 100);
+          if (cost >= currentTime) return sendTo(ws, { type: 'error', message: 'Not enough time remains to reveal a letter.' });
+          setBlitzTime(room, player.id, currentTime - cost, now);
+          room.privateReveals[player.id] = [...ownReveals, ...revealed];
+          pushLog(room, {
+            type: 'system',
+            text: `You revealed ${describeLetters(revealed)} of your word. Some of your remaining time was used.`,
+            onlyId: player.id,
+          });
+        } else if (msg.powerup === 'steal-time') {
+          if (usage.stealTime) return sendTo(ws, { type: 'error', message: 'You already used time theft this round.' });
+          const target = room.players.find((p) => p.id === msg.targetId);
+          const targetSecret = target && room.secrets[target.id];
+          if (!target || target.id === player.id || target.spec || !targetSecret
+            || targetSecret.resolved || targetSecret.timedOut || !isOnline(target)) {
+            return sendTo(ws, { type: 'error', message: 'Choose an active opponent.' });
+          }
+          const publicReveals = room.publicReveals[target.id] || [];
+          const revealed = chooseLetters(targetSecret.word, publicReveals, 2);
+          if (!revealed.length) {
+            return sendTo(ws, { type: 'error', message: 'There are no unrevealed letters left in that word.' });
+          }
+          const targetTime = currentBlitzTime(room, target.id, now);
+          if (targetTime <= 0) return sendTo(ws, { type: 'error', message: 'That player has no time left.' });
+          const cost = Math.ceil(currentTime * 0.1);
+          const taken = Math.ceil(targetTime * 0.2);
+          if (cost >= currentTime) return sendTo(ws, { type: 'error', message: 'Not enough time remains to use time theft.' });
+          setBlitzTime(room, player.id, currentTime - cost, now);
+          setBlitzTime(room, target.id, targetTime - taken, now);
+          room.publicReveals[target.id] = [...publicReveals, ...revealed];
+          usage.stealTime = true;
+          pushLog(room, {
+            type: 'system',
+            text: `${player.name} took 20% of ${target.name}'s remaining time and revealed ${describeLetters(revealed)} of ${target.name}'s word to everyone else.`,
+            excludeId: target.id,
+          });
+          pushLog(room, {
+            type: 'system',
+            text: `${player.name} took 20% of your remaining time. Letters from your word were revealed to everyone else.`,
+            onlyId: target.id,
+          });
+        } else if (msg.powerup === 'bonus-time') {
+          if (usage.bonusTime) return sendTo(ws, { type: 'error', message: 'You already used the time boost this round.' });
+          const reveals = onlineInOrder(room).flatMap((target) => {
+            const targetSecret = room.secrets[target.id];
+            if (!targetSecret) return [];
+            const previous = room.publicReveals[target.id] || [];
+            const revealed = chooseLetters(targetSecret.word, previous, 2);
+            return revealed.length ? [{ target, previous, revealed }] : [];
+          });
+          if (!reveals.length) {
+            return sendTo(ws, { type: 'error', message: 'There are no unrevealed letters left to reveal.' });
+          }
+          const bonus = Math.floor(room.blitzMinutes * 60_000 * 0.3);
+          setBlitzTime(room, player.id, currentTime + bonus, now);
+          usage.bonusTime = true;
+          for (const { target, previous, revealed } of reveals) {
+            room.publicReveals[target.id] = [...previous, ...revealed];
+            pushLog(room, {
+              type: 'system',
+              text: `${player.name} gained 30% more time and revealed ${describeLetters(revealed)} of ${target.name}'s word to everyone except ${target.name}.`,
+              excludeId: target.id,
+            });
+          }
+        } else {
+          return sendTo(ws, { type: 'error', message: 'Choose a valid powerup.' });
+        }
+        broadcast(room);
+        break;
+      }
+
       case 'guess': {
         const room = findRoom(ws);
         if (!room) return;
@@ -957,7 +1101,12 @@ wss.on('connection', (ws) => {
         order.push(target);
         room.seatOrder = order;
         room.secrets[target.id] = { word, giverId: player.id, resolved: false };
-        if (room.gameMode === 'blitz') room.blitzRemainingMs[target.id] = room.blitzMinutes * 60_000;
+        if (room.gameMode === 'blitz') {
+          room.blitzRemainingMs[target.id] = room.blitzMinutes * 60_000;
+          room.powerupsUsed[target.id] = { stealTime: false, bonusTime: false };
+          room.privateReveals[target.id] = [];
+          room.publicReveals[target.id] = [];
+        }
         pushLog(room, { type: 'system', text: `${player.name} brought ${target.name} into the game.` });
         sendTo(ws, { type: 'dev-result', message: `${target.name} is now playing and has a word to guess.` });
         broadcast(room);
